@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 三日月＋Zzz＋波形 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFD27A"
+        android:pathData="M48,30 A22,22 0 1,0 72,62 A17,17 0 1,1 48,30 Z" />
+    <path android:strokeColor="#FFFFB347" android:strokeWidth="3.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M62,30 L72,30 L62,40 L72,40" />
+    <path android:strokeColor="#FFFFB347" android:strokeWidth="3"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M74,22 L81,22 L74,29 L81,29" />
+    <path android:strokeColor="#FF7AD7FF" android:strokeWidth="3.5"
+        android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M34,78 L40,78 L43,70 L47,86 L51,66 L55,84 L58,74 L61,78 L74,78" />
+</vector>
