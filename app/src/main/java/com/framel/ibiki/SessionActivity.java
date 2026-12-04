@@ -1,6 +1,9 @@
 package com.framel.ibiki;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
@@ -31,7 +34,8 @@ public class SessionActivity extends Activity {
     private MediaPlayer player;
     private int playing = -1;
     private boolean sortLoud = false;
-    private Button sortBtn;
+    private boolean onlySnore = false;
+    private Button sortBtn, filterBtn;
     private ScrollView sv;
 
     private int dp(float v) {
@@ -67,10 +71,16 @@ public class SessionActivity extends Activity {
         root.addView(title);
 
         long lenSec = levels.length;
-        float totalSnd = 0;
-        for (Storage.Event e : events) totalSnd += e.durSec;
+        float totalSnd = 0, snoreSnd = 0;
+        int snoreN = 0, maybeN = 0;
+        for (Storage.Event e : events) {
+            totalSnd += e.durSec;
+            if (e.score >= 60) { snoreN++; snoreSnd += e.durSec; }
+            else if (e.score >= 40) maybeN++;
+        }
         String sum = "記録 " + Storage.hms(lenSec) + " ／ 検出 " + events.size() + "回 ／ 音がしてた合計 " + Storage.hms((long) totalSnd);
         if (lenSec > 0) sum += String.format(Locale.JAPAN, "（%.1f%%）", totalSnd * 100f / lenSec);
+        sum += "\nいびきっぽい " + snoreN + "回（" + Storage.hms((long) snoreSnd) + "）／ いびきかも " + maybeN + "回";
         TextView s = text(sum, 13, MainActivity.SUB);
         s.setPadding(0, dp(4), 0, dp(12));
         root.addView(s);
@@ -79,9 +89,32 @@ public class SessionActivity extends Activity {
         graph.setData(levels, events, meta.start);
         graph.setOnPick(this::playFromGraph);
         root.addView(graph, new LinearLayout.LayoutParams(-1, dp(170)));
-        TextView gh = text("オレンジ＝録音された音。グラフをタップでその辺を再生", 12, MainActivity.SUB);
+        TextView gh = text("赤＝いびきっぽい／オレンジ＝いびきかも／グレー＝その他。タップでその辺を再生", 12, MainActivity.SUB);
         gh.setPadding(0, dp(4), 0, dp(12));
         root.addView(gh);
+
+        // AIに渡すボタン
+        Button share = bigBtn("🤖 AIに渡す（睡眠レポートを共有）", MainActivity.ACCENT, 0xFF1A1A1A);
+        share.setOnClickListener(v -> shareReport());
+        root.addView(share, new LinearLayout.LayoutParams(-1, dp(54)));
+        LinearLayout sub = new LinearLayout(this);
+        sub.setPadding(0, dp(6), 0, dp(14));
+        Button copy = bigBtn("📋 コピー", MainActivity.CARD, MainActivity.TEXT);
+        copy.setOnClickListener(v -> {
+            ClipboardManager cm = getSystemService(ClipboardManager.class);
+            cm.setPrimaryClip(ClipData.newPlainText("睡眠レポート", Report.build(dir)));
+            Toast.makeText(this, "レポートをコピーしたよ", Toast.LENGTH_SHORT).show();
+        });
+        Button saveMd = bigBtn("💾 ファイル保存", MainActivity.CARD, MainActivity.TEXT);
+        saveMd.setOnClickListener(v -> {
+            boolean ok = Storage.exportText(this, Report.build(dir), "睡眠レポート_" + dir.getName() + ".md");
+            Toast.makeText(this, ok ? "ダウンロード/IbikiChecker に保存したよ" : "保存失敗…", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(46), 1f);
+        half.rightMargin = dp(6);
+        sub.addView(copy, half);
+        sub.addView(saveMd, new LinearLayout.LayoutParams(0, dp(46), 1f));
+        root.addView(sub);
 
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -100,6 +133,22 @@ public class SessionActivity extends Activity {
             sortLoud = !sortLoud;
             buildList();
         });
+        filterBtn = new Button(this);
+        filterBtn.setAllCaps(false);
+        filterBtn.setTextSize(13);
+        filterBtn.setTextColor(MainActivity.TEXT);
+        GradientDrawable g2 = new GradientDrawable();
+        g2.setColor(MainActivity.CARD);
+        g2.setCornerRadius(dp(10));
+        filterBtn.setBackground(g2);
+        filterBtn.setOnClickListener(v -> {
+            onlySnore = !onlySnore;
+            stopPlayer();
+            buildList();
+        });
+        LinearLayout.LayoutParams fl = new LinearLayout.LayoutParams(dp(120), dp(38));
+        fl.rightMargin = dp(6);
+        head.addView(filterBtn, fl);
         head.addView(sortBtn, new LinearLayout.LayoutParams(dp(110), dp(38)));
         root.addView(head);
 
@@ -114,13 +163,17 @@ public class SessionActivity extends Activity {
 
     private List<Integer> order() {
         List<Integer> idx = new ArrayList<>();
-        for (int i = 0; i < events.size(); i++) idx.add(i);
+        for (int i = 0; i < events.size(); i++) {
+            if (onlySnore && events.get(i).score < 40) continue;
+            idx.add(i);
+        }
         if (sortLoud) idx.sort((a, b) -> Float.compare(events.get(b).peakDb, events.get(a).peakDb));
         return idx;
     }
 
     private void buildList() {
         sortBtn.setText(sortLoud ? "🔊 大きい順" : "🕒 時間順");
+        filterBtn.setText(onlySnore ? "💤 候補だけ" : "📃 ぜんぶ");
         list.removeAllViews();
         rows.clear();
         playIcons.clear();
@@ -128,12 +181,14 @@ public class SessionActivity extends Activity {
             rows.add(null);
             playIcons.add(null);
         }
-        if (events.isEmpty()) {
-            list.addView(text("何も検出されなかったよ。静かな夜だったか、感度が低すぎたかも", 13, MainActivity.SUB));
+        List<Integer> ord = order();
+        if (ord.isEmpty()) {
+            list.addView(text(events.isEmpty() ? "何も検出されなかったよ。静かな夜だったか、感度が低すぎたかも"
+                    : "いびき候補はなかったよ🎉", 13, MainActivity.SUB));
             return;
         }
         SimpleDateFormat f = new SimpleDateFormat("H:mm:ss", Locale.US);
-        for (int i : order()) {
+        for (int i : ord) {
             Storage.Event e = events.get(i);
             LinearLayout r = new LinearLayout(this);
             r.setGravity(Gravity.CENTER_VERTICAL);
@@ -151,7 +206,9 @@ public class SessionActivity extends Activity {
             TextView t1 = text(f.format(new Date(meta.start + e.startSec * 1000L)), 16, MainActivity.TEXT);
             t1.setTypeface(Typeface.DEFAULT_BOLD);
             col.addView(t1);
-            col.addView(text(String.format(Locale.JAPAN, "%.0f秒 ・ 最大 %.0f dB", e.durSec, e.peakDb), 12, MainActivity.SUB));
+            String judge = e.score >= 0 ? " ・ " + Features.label(e.score) + "(" + e.score + ")" : "";
+            col.addView(text(String.format(Locale.JAPAN, "%.0f秒 ・ 最大 %.0f dB", e.durSec, e.peakDb) + judge, 12,
+                    e.score >= 60 ? 0xFFFF8A8A : MainActivity.SUB));
             r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
 
             Button save = new Button(this);
@@ -178,6 +235,29 @@ public class SessionActivity extends Activity {
             list.addView(r);
         }
         paintRows();
+    }
+
+    private Button bigBtn(String label, int bg, int fg) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setTextColor(fg);
+        b.setStateListAnimator(null);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(bg);
+        g.setCornerRadius(dp(12));
+        b.setBackground(g);
+        return b;
+    }
+
+    private void shareReport() {
+        String rep = Report.build(dir);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT, "睡眠中の音レポート " + dir.getName());
+        send.putExtra(Intent.EXTRA_TEXT, rep);
+        startActivity(Intent.createChooser(send, "レポートを渡す先"));
     }
 
     private void paintRows() {

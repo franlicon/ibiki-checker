@@ -36,6 +36,7 @@ public class RecorderService extends Service {
     public static final String ACTION_STOP = "com.framel.ibiki.STOP";
     public static final String EXTRA_MARGIN_DB = "margin";
     public static final String EXTRA_DELAY_MIN = "delay";
+    public static final String EXTRA_ABS_MIN = "absmin";
 
     private static final String CH_ID = "rec";
     private static final int NOTIF_ID = 1;
@@ -43,16 +44,18 @@ public class RecorderService extends Service {
     private static final int SR = Storage.SAMPLE_RATE;
     private static final int FRAME = SR / 10;            // 100ms
     private static final int PREROLL_FRAMES = 30;        // 3秒
-    private static final int HANG_FRAMES = 30;           // 静かになって3秒で区切る
-    private static final int MAX_EVENT_FRAMES = 450;     // 1クリップ最大45秒
-    private static final int MIN_LOUD_FRAMES = 3;        // 0.3秒未満の「カチッ」は捨てる
-    private static final int FLOOR_WINDOW = 600;         // 直近60秒でノイズフロア推定
-    private static final int MAX_CLIPS = 400;
+    private static final int HANG_FRAMES = 50;           // 静かになって5秒で区切る（いびきの息継ぎで切れないように）
+    private static final int MAX_EVENT_FRAMES = 600;     // 1クリップ最大60秒
+    private static final int MIN_LOUD_FRAMES = 5;        // 合計0.5秒未満の「カチッ」は捨てる
+    private static final int FLOOR_WINDOW = 3000;        // 直近5分でノイズフロア推定
+    private static final int BURST_GAP = 6;              // 0.6秒以上静かなら「次の一発」
+    private static final int MAX_CLIPS = 800;
 
     // UIから覗く用の状態
     public static volatile boolean running = false;
     public static volatile float currentDb = -100f;
     public static volatile float floorDb = -100f;
+    public static volatile float thresholdDb = -100f;
     public static volatile int eventCount = 0;
     public static volatile long startedAt = 0;
     public static volatile long activeFrom = 0;
@@ -63,6 +66,7 @@ public class RecorderService extends Service {
     private Thread worker;
     private PowerManager.WakeLock wakeLock;
     private float marginDb = 12f;
+    private float absMinDb = -48f;
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -80,6 +84,7 @@ public class RecorderService extends Service {
 
         marginDb = intent != null ? intent.getFloatExtra(EXTRA_MARGIN_DB, 12f) : 12f;
         int delayMin = intent != null ? intent.getIntExtra(EXTRA_DELAY_MIN, 0) : 0;
+        absMinDb = intent != null ? intent.getFloatExtra(EXTRA_ABS_MIN, -48f) : -48f;
 
         createChannel();
         Notification n = buildNotification("録音スタンバイ中…");
@@ -139,7 +144,7 @@ public class RecorderService extends Service {
         String name = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date(startedAt));
         File dir = new File(Storage.root(this), name);
         dir.mkdirs();
-        writeMeta(dir, startedAt, 0);
+        writeMeta(dir, startedAt, 0, marginDb, absMinDb);
 
         int minBuf = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         AudioRecord rec;
@@ -163,6 +168,13 @@ public class RecorderService extends Service {
         float[] hist = new float[FLOOR_WINDOW];
         int histN = 0, histPos = 0;
         float floor = -60f;
+        float[] sortBuf = new float[FLOOR_WINDOW];
+        Features feat = new Features();
+        // イベント中の特徴量
+        double fLowSum = 0, fCenSum = 0, fW = 0;
+        int bursts = 0;
+        long lastBurstStart = 0;
+        long[] burstStarts = new long[64];
 
         BufferedOutputStream levelsOut = null;
         FileWriter eventsOut = null;
@@ -209,12 +221,13 @@ public class RecorderService extends Service {
             histPos = (histPos + 1) % FLOOR_WINDOW;
             if (histN < FLOOR_WINDOW) histN++;
             if (frameIdx % 10 == 0 && histN >= 20) {
-                float[] tmp = Arrays.copyOf(hist, histN);
-                Arrays.sort(tmp);
-                floor = tmp[(int) (histN * 0.2f)];
+                System.arraycopy(hist, 0, sortBuf, 0, histN);
+                Arrays.sort(sortBuf, 0, histN);
+                floor = sortBuf[(int) (histN * 0.1f)];
                 floorDb = floor;
             }
-            float threshold = Math.max(floor + marginDb, -70f);
+            float threshold = Math.max(floor + marginDb, absMinDb);
+            thresholdDb = threshold;
             boolean loud = db > threshold;
             boolean active = System.currentTimeMillis() >= activeFrom && histN >= 50;
 
@@ -236,13 +249,27 @@ public class RecorderService extends Service {
                         loudFrames = 0;
                         evPeak = -100f;
                         inEvent = true;
+                        fLowSum = 0; fCenSum = 0; fW = 0;
+                        bursts = 0;
+                        lastBurstStart = -1000;
                     }
                 }
                 if (clip != null) {
                     clip.write(frame, 0, FRAME);
                     if (loud) {
+                        // 0.6秒以上の静けさを挟んだら新しい「一発」
+                        if (loudFrames == 0 || frameIdx - lastLoud > BURST_GAP) {
+                            if (bursts < burstStarts.length) burstStarts[bursts] = frameIdx;
+                            bursts++;
+                            lastBurstStart = frameIdx;
+                        }
                         lastLoud = frameIdx;
                         loudFrames++;
+                        feat.analyze(frame, SR);
+                        double w = Math.pow(10, db / 20.0); // 大きい音ほど重く
+                        fLowSum += feat.lowRatio * w;
+                        fCenSum += feat.centroid * w;
+                        fW += w;
                     }
                     if (db > evPeak) evPeak = db;
                     long len = frameIdx - evStartFrame;
@@ -255,8 +282,8 @@ public class RecorderService extends Service {
                             eventCount = clips;
                             float dur = (len + 1) / 10f;
                             if (eventsOut != null) {
-                                eventsOut.write((evStartFrame / 10) + "," + dur + "," +
-                                        String.format(Locale.US, "%.1f", evPeak) + "," + clipFile.getName() + "\n");
+                                eventsOut.write(eventLine(evStartFrame, dur, evPeak, clipFile.getName(),
+                                        fLowSum, fCenSum, fW, burstStarts, bursts));
                                 eventsOut.flush();
                             }
                         } else {
@@ -309,8 +336,8 @@ public class RecorderService extends Service {
                 clip.close();
                 if (loudFrames >= MIN_LOUD_FRAMES && eventsOut != null) {
                     float dur = (frameIdx - evStartFrame) / 10f;
-                    eventsOut.write((evStartFrame / 10) + "," + dur + "," +
-                            String.format(Locale.US, "%.1f", evPeak) + "," + clipFile.getName() + "\n");
+                    eventsOut.write(eventLine(evStartFrame, dur, evPeak, clipFile.getName(),
+                            fLowSum, fCenSum, fW, burstStarts, bursts));
                 } else if (clipFile != null) {
                     clipFile.delete();
                 }
@@ -325,7 +352,31 @@ public class RecorderService extends Service {
         }
         rec.release();
         inEvent = false;
-        writeMeta(dir, startedAt, System.currentTimeMillis());
+        writeMeta(dir, startedAt, System.currentTimeMillis(), marginDb, absMinDb);
+    }
+
+    /** events.txt の1行: 開始秒,長さ,ピーク,ファイル,低音%,重心Hz,バースト数,平均間隔秒,間隔ばらつき,スコア */
+    private static String eventLine(long startFrame, float dur, float peak, String file,
+                                    double lowSum, double cenSum, double w, long[] bs, int bursts) {
+        float lowPct = w > 0 ? (float) (lowSum / w * 100) : 0;
+        float cen = w > 0 ? (float) (cenSum / w) : 0;
+        int nb = Math.min(bursts, bs.length);
+        float meanInt = 0, cv = 0;
+        if (nb >= 2) {
+            float[] iv = new float[nb - 1];
+            float sum = 0;
+            for (int i = 1; i < nb; i++) {
+                iv[i - 1] = (bs[i] - bs[i - 1]) / 10f;
+                sum += iv[i - 1];
+            }
+            meanInt = sum / iv.length;
+            float var = 0;
+            for (float v : iv) var += (v - meanInt) * (v - meanInt);
+            cv = meanInt > 0 ? (float) Math.sqrt(var / iv.length) / meanInt : 0;
+        }
+        int score = Features.snoreScore(lowPct, cen, bursts, meanInt, cv);
+        return String.format(Locale.US, "%d,%.1f,%.1f,%s,%.0f,%.0f,%d,%.1f,%.2f,%d\n",
+                startFrame / 10, dur, peak, file, lowPct, cen, bursts, meanInt, cv, score);
     }
 
     private void mainStop() {
@@ -335,9 +386,9 @@ public class RecorderService extends Service {
         stopSelf();
     }
 
-    private static void writeMeta(File dir, long start, long end) {
+    private static void writeMeta(File dir, long start, long end, float margin, float absMin) {
         try (FileWriter w = new FileWriter(new File(dir, "meta.txt"), false)) {
-            w.write(start + "\n" + (end > 0 ? String.valueOf(end) : "") + "\n");
+            w.write(start + "\n" + (end > 0 ? String.valueOf(end) : "") + "\n" + margin + "," + absMin + "\n");
         } catch (IOException ignored) {
         }
     }

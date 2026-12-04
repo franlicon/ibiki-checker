@@ -27,6 +27,8 @@ public class LevelGraphView extends View {
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ev = new Paint();
     private final Paint evHi = new Paint();
+    private final Paint evSnore = new Paint();
+    private final Paint evMaybe = new Paint();
     private final Paint grid = new Paint();
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float dp;
@@ -36,8 +38,10 @@ public class LevelGraphView extends View {
         dp = c.getResources().getDisplayMetrics().density;
         line.setColor(0xFF7AD7FF);
         line.setStrokeWidth(1.2f * dp);
-        ev.setColor(0x66FFB347);
-        evHi.setColor(0xFFFF6B6B);
+        ev.setColor(0x40FFFFFF);
+        evMaybe.setColor(0x99FFB347);
+        evSnore.setColor(0xCCFF5C5C);
+        evHi.setColor(0xFFFFFFFF);
         grid.setColor(0x33FFFFFF);
         grid.setStrokeWidth(1);
         text.setColor(0x99FFFFFF);
@@ -88,7 +92,8 @@ public class LevelGraphView extends View {
                 Storage.Event e = events.get(i);
                 float x0 = (float) e.startSec / n * w;
                 float x1 = Math.max(x0 + 2 * dp, (e.startSec + e.durSec) / n * w);
-                c.drawRect(x0, top, x1, bottom, i == highlight ? evHi : ev);
+                Paint pt = i == highlight ? evHi : e.score >= 60 ? evSnore : e.score >= 40 ? evMaybe : e.score < 0 ? evMaybe : ev;
+                c.drawRect(x0, top, x1, bottom, pt);
             }
         }
 

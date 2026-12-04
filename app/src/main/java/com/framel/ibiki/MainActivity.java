@@ -42,7 +42,9 @@ public class MainActivity extends Activity {
     private boolean wasRunning = false;
 
     private static final String[] SENS_LABEL = {"にぶめ", "ふつう", "びんかん"};
-    private static final float[] SENS_MARGIN = {18f, 12f, 8f};
+    // しきい値 = max(まわりの静けさ + margin, absMin)
+    static final float[] SENS_MARGIN = {16f, 12f, 9f};
+    static final float[] SENS_ABSMIN = {-38f, -45f, -52f};
     private static final int[] DELAYS = {0, 15, 30, 60};
 
     private final Runnable tick = new Runnable() {
@@ -104,7 +106,7 @@ public class MainActivity extends Activity {
         }
         paintChips(sensBtns, sens);
         root.addView(sensRow);
-        TextView sensHint = text("拾いすぎ→にぶめ／小さいいびきを逃す→びんかん", 12, SUB);
+        TextView sensHint = text("拾いすぎ→にぶめ／小さいいびきを逃す→びんかん。録音中は下の「しきい値」より大きい音だけ録るよ", 12, SUB);
         root.addView(sensHint);
 
         // 開始ディレイ
@@ -176,6 +178,7 @@ public class MainActivity extends Activity {
         Intent i = new Intent(this, RecorderService.class).setAction(RecorderService.ACTION_START);
         i.putExtra(RecorderService.EXTRA_MARGIN_DB, SENS_MARGIN[prefs.getInt("sens", 1)]);
         i.putExtra(RecorderService.EXTRA_DELAY_MIN, DELAYS[prefs.getInt("delay", 1)]);
+        i.putExtra(RecorderService.EXTRA_ABS_MIN, SENS_ABSMIN[prefs.getInt("sens", 1)]);
         startForegroundService(i);
     }
 
@@ -189,8 +192,8 @@ public class MainActivity extends Activity {
             } else {
                 status.setText((RecorderService.inEvent ? "🔴 録音中！" : "🎧 聞いてるよ") + "  " + Storage.hms(el));
             }
-            live.setText(String.format(Locale.JAPAN, "今の音量 %.0f dB ／ まわりの静けさ %.0f dB ／ 検出 %d回",
-                    RecorderService.currentDb, RecorderService.floorDb, RecorderService.eventCount));
+            live.setText(String.format(Locale.JAPAN, "今 %.0f dB ／ しきい値 %.0f dB ／ まわり %.0f dB ／ 検出 %d回",
+                    RecorderService.currentDb, RecorderService.thresholdDb, RecorderService.floorDb, RecorderService.eventCount));
             mainBtn.setText("停止して結果を見る");
             styleBtn(mainBtn, 0xFFFF6B6B, true);
         } else {
@@ -218,7 +221,10 @@ public class MainActivity extends Activity {
         SimpleDateFormat f = new SimpleDateFormat("M/d(E) H:mm", Locale.JAPAN);
         for (File dir : sessions) {
             Storage.Meta m = Storage.readMeta(dir);
-            int evs = Storage.readEvents(dir).size();
+            List<Storage.Event> evList = Storage.readEvents(dir);
+            int evs = evList.size();
+            int snores = 0;
+            for (Storage.Event e : evList) if (e.score >= 60) snores++;
             long lenSec = Storage.readLevels(dir).length;
             LinearLayout c = card();
             c.setPadding(dp(14), dp(10), dp(14), dp(10));
@@ -226,7 +232,7 @@ public class MainActivity extends Activity {
             t1.setTypeface(Typeface.DEFAULT_BOLD);
             c.addView(t1);
             float perHour = lenSec > 0 ? evs / (lenSec / 3600f) : 0;
-            c.addView(text("記録 " + Storage.hms(lenSec) + " ／ 検出 " + evs + "回"
+            c.addView(text("記録 " + Storage.hms(lenSec) + " ／ 検出 " + evs + "回 ／ いびきっぽい " + snores + "回"
                     + (lenSec > 1800 ? String.format(Locale.JAPAN, "（1時間あたり %.1f回）", perHour) : ""), 13, SUB));
             c.setOnClickListener(v -> openSession(dir));
             c.setOnLongClickListener(v -> {

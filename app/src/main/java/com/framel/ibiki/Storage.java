@@ -23,7 +23,7 @@ import java.util.List;
  * セッション = 1晩ぶんのフォルダ。
  *   meta.txt    : 1行目 開始時刻(ms) / 2行目 終了時刻(ms)
  *   levels.bin  : 1秒ごとの最大音量 (byte, dBFS+100 を 0..100 にクランプ)
- *   events.txt  : 開始秒,長さ秒,ピークdBFS,ファイル名
+ *   events.txt  : 開始秒,長さ秒,ピークdBFS,ファイル名[,低音%,重心Hz,バースト数,平均間隔,ばらつき,スコア]
  *   clip_*.wav  : 検出した音のクリップ (16kHz mono 16bit)
  */
 public class Storage {
@@ -50,6 +50,8 @@ public class Storage {
     public static class Meta {
         public long start;
         public long end; // 0 = 不明/録音中
+        public float margin = Float.NaN;
+        public float absMin = Float.NaN;
     }
 
     public static Meta readMeta(File dir) {
@@ -58,8 +60,14 @@ public class Storage {
         try (BufferedReader r = new BufferedReader(new FileReader(f))) {
             String l1 = r.readLine();
             String l2 = r.readLine();
+            String l3 = r.readLine();
             if (l1 != null) m.start = Long.parseLong(l1.trim());
             if (l2 != null && !l2.trim().isEmpty()) m.end = Long.parseLong(l2.trim());
+            if (l3 != null && l3.contains(",")) {
+                String[] p = l3.trim().split(",");
+                m.margin = Float.parseFloat(p[0]);
+                m.absMin = Float.parseFloat(p[1]);
+            }
         } catch (Exception ignored) {
         }
         return m;
@@ -70,6 +78,9 @@ public class Storage {
         public float durSec;
         public float peakDb;
         public String file;
+        public float lowPct = -1, centroid = -1, meanInt = 0, cv = 0;
+        public int bursts = 0;
+        public int score = -1; // -1 = 旧バージョンの記録で未判定
     }
 
     public static List<Event> readEvents(File dir) {
@@ -90,6 +101,17 @@ public class Storage {
                     continue;
                 }
                 e.file = p[3];
+                if (p.length >= 10) {
+                    try {
+                        e.lowPct = Float.parseFloat(p[4]);
+                        e.centroid = Float.parseFloat(p[5]);
+                        e.bursts = Integer.parseInt(p[6]);
+                        e.meanInt = Float.parseFloat(p[7]);
+                        e.cv = Float.parseFloat(p[8]);
+                        e.score = Integer.parseInt(p[9]);
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
                 if (new File(dir, e.file).exists()) list.add(e);
             }
         } catch (IOException ignored) {
@@ -134,6 +156,24 @@ public class Storage {
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** テキストを「ダウンロード/IbikiChecker」に保存 */
+    public static boolean exportText(Context c, String text, String displayName) {
+        ContentResolver cr = c.getContentResolver();
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+        v.put(MediaStore.MediaColumns.MIME_TYPE, "text/markdown");
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/IbikiChecker");
+        Uri uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        if (uri == null) return false;
+        try (OutputStream out = cr.openOutputStream(uri)) {
+            if (out == null) return false;
+            out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return true;
         } catch (IOException e) {
             return false;
