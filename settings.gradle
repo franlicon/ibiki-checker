@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "IbikiChecker"
-include ':app'
+include ':app', ':nomilog'

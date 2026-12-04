@@ -24,15 +24,19 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build
-        run: gradle :app:assembleRelease --stacktrace
+        run: gradle :app:assembleRelease :nomilog:assembleRelease --stacktrace
 
       - name: Rename
-        run: cp app/build/outputs/apk/release/app-release.apk IbikiChecker.apk
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk IbikiChecker.apk
+          cp nomilog/build/outputs/apk/release/nomilog-release.apk NomiLog.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: IbikiChecker
-          path: IbikiChecker.apk
+          name: apks
+          path: |
+            IbikiChecker.apk
+            NomiLog.apk
 
       # スマホから直接落とせるように「latest」リリースに常に最新APKを置く
       - name: Publish to release "latest"
@@ -40,6 +44,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest IbikiChecker.apk \
+          gh release create latest IbikiChecker.apk NomiLog.apk \
             --title "最新ビルド" \
             --notes "build ${{ github.run_number }} / ${{ github.sha }}"
