@@ -162,6 +162,55 @@ public class Storage {
         }
     }
 
+    /**
+     * ダウンロード/<relDir> にファイルを書き出してUriを返す。
+     * 同名ファイル(このアプリが作ったもの)があれば上書きして使い回す。失敗時 null
+     */
+    public static Uri exportBytes(Context c, String relDir, String name, String mime, InputStream src) {
+        ContentResolver cr = c.getContentResolver();
+        String rel = "Download/" + relDir + "/";
+        Uri col = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        Uri uri = null;
+        try (android.database.Cursor cur = cr.query(col, new String[]{MediaStore.MediaColumns._ID},
+                MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " + MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                new String[]{rel, name}, null)) {
+            if (cur != null && cur.moveToFirst()) {
+                uri = android.content.ContentUris.withAppendedId(col, cur.getLong(0));
+            }
+        } catch (Exception ignored) {
+        }
+        if (uri == null) {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+            v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
+            uri = cr.insert(col, v);
+            if (uri == null) return null;
+        }
+        try (OutputStream out = cr.openOutputStream(uri, "wt")) {
+            if (out == null) return null;
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = src.read(buf)) > 0) out.write(buf, 0, n);
+            return uri;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static Uri exportFile(Context c, String relDir, String name, String mime, File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            return exportBytes(c, relDir, name, mime, in);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    public static Uri exportString(Context c, String relDir, String name, String text) {
+        return exportBytes(c, relDir, name, "text/markdown",
+                new java.io.ByteArrayInputStream(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
     /** テキストを「ダウンロード/IbikiChecker」に保存 */
     public static boolean exportText(Context c, String text, String displayName) {
         ContentResolver cr = c.getContentResolver();

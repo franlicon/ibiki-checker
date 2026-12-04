@@ -15,6 +15,28 @@ public class Report {
     private static final int MAX_EVENT_ROWS = 250;
 
     public static String build(File dir) {
+        return build(dir, null);
+    }
+
+    /** 添付するクリップ用のファイル名（時刻_スコア.wav） */
+    public static String clipName(long startMillis, Storage.Event e) {
+        String t = new SimpleDateFormat("HHmmss", Locale.US).format(new Date(startMillis + e.startSec * 1000L));
+        return "clip_" + t + "_s" + Math.max(0, e.score) + ".wav";
+    }
+
+    /** いびき候補→大きい音の順で上位 n 件 */
+    public static List<Storage.Event> pickTop(List<Storage.Event> events, int n) {
+        List<Storage.Event> s = new ArrayList<>(events);
+        s.sort((a, b) -> {
+            int c = Integer.compare(b.score, a.score);
+            return c != 0 ? c : Float.compare(b.peakDb, a.peakDb);
+        });
+        List<Storage.Event> out = new ArrayList<>(s.subList(0, Math.min(n, s.size())));
+        out.sort((a, b) -> Integer.compare(a.startSec, b.startSec));
+        return out;
+    }
+
+    public static String build(File dir, List<Storage.Event> attached) {
         Storage.Meta meta = Storage.readMeta(dir);
         List<Storage.Event> events = Storage.readEvents(dir);
         byte[] lv = Storage.readLevels(dir);
@@ -72,6 +94,9 @@ public class Report {
         sb.append("2. いびき以外の音（寝返り・咳・寝言・環境音など）っぽいものの傾向\n");
         sb.append("3. いびきが途切れて静かになったあと大きな音で再開する、のようなパターンが目立つか（あくまで参考）\n");
         sb.append("4. 前の晩のレポートがあれば比較、気づいたこと・次に試すと良さそうなこと\n");
+        if (attached != null && !attached.isEmpty()) {
+            sb.append("5. 添付の音声クリップ(WAV 16kHz モノラル)を聞くか波形・周波数を解析して、それぞれ本当にいびきか判定し、スコアの当たり外れも教えてください\n");
+        }
         sb.append("※スコアは簡易判定で誤判定も多いので、各指標を見て判断を補正してください。医療的な診断ではなく参考としてお願いします。\n\n");
 
         sb.append("## 概要\n");
@@ -164,6 +189,19 @@ public class Report {
             sb.append(Features.label(e.score)).append(" |\n");
         }
         sb.append("\n");
+
+        if (attached != null && !attached.isEmpty()) {
+            sb.append("## 添付した音声クリップ\n");
+            sb.append("各クリップは検出の3秒前から始まります。\n");
+            sb.append("| ファイル名 | 時刻 | 長さ秒 | 最大dBFS | スコア | 判定 |\n|---|---|---|---|---|---|\n");
+            for (Storage.Event e : attached) {
+                sb.append("| ").append(clipName(start, e)).append(" | ")
+                        .append(tm.format(new Date(start + e.startSec * 1000L)))
+                        .append(String.format(Locale.US, " | %.0f | %.0f | %s | ", e.durSec, e.peakDb, e.score >= 0 ? String.valueOf(e.score) : "-"))
+                        .append(Features.label(e.score)).append(" |\n");
+            }
+            sb.append("\n");
+        }
 
         sb.append("## 用語\n");
         sb.append("- dBFS: マイクの最大値を0とした音量。-90付近が無音、-20くらいはかなり大きい。スマホや置き場所で変わる相対値\n");

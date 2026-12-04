@@ -1,6 +1,9 @@
 package com.framel.ibiki;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.ProgressDialog;
+import android.net.Uri;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -94,8 +97,8 @@ public class SessionActivity extends Activity {
         root.addView(gh);
 
         // AIに渡すボタン
-        Button share = bigBtn("🤖 AIに渡す（睡眠レポートを共有）", MainActivity.ACCENT, 0xFF1A1A1A);
-        share.setOnClickListener(v -> shareReport());
+        Button share = bigBtn("🤖 AIに渡す（レポート＋音声）", MainActivity.ACCENT, 0xFF1A1A1A);
+        share.setOnClickListener(v -> askShare());
         root.addView(share, new LinearLayout.LayoutParams(-1, dp(54)));
         LinearLayout sub = new LinearLayout(this);
         sub.setPadding(0, dp(6), 0, dp(14));
@@ -249,6 +252,55 @@ public class SessionActivity extends Activity {
         g.setCornerRadius(dp(12));
         b.setBackground(g);
         return b;
+    }
+
+    private static final int[] CLIP_COUNTS = {0, 5, 10, 20};
+
+    private void askShare() {
+        String[] items = new String[CLIP_COUNTS.length];
+        for (int i = 0; i < items.length; i++) {
+            items[i] = CLIP_COUNTS[i] == 0 ? "レポートだけ（テキスト）" : "レポート＋音声 上位" + CLIP_COUNTS[i] + "本";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("AIに渡す内容（音声はいびき候補→大きい音の順）")
+                .setItems(items, (d, which) -> {
+                    if (CLIP_COUNTS[which] == 0) shareReport();
+                    else shareWithClips(CLIP_COUNTS[which]);
+                })
+                .show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void shareWithClips(int count) {
+        List<Storage.Event> picked = Report.pickTop(events, count);
+        ProgressDialog pd = ProgressDialog.show(this, null, "ファイル準備中…", true, false);
+        new Thread(() -> {
+            String rel = "IbikiChecker/" + dir.getName();
+            ArrayList<Uri> uris = new ArrayList<>();
+            Uri md = Storage.exportString(this, rel, "睡眠レポート_" + dir.getName() + ".md", Report.build(dir, picked));
+            if (md != null) uris.add(md);
+            for (Storage.Event e : picked) {
+                Uri u = Storage.exportFile(this, rel, Report.clipName(meta.start, e), "audio/wav", new File(dir, e.file));
+                if (u != null) uris.add(u);
+            }
+            runOnUiThread(() -> {
+                pd.dismiss();
+                if (uris.isEmpty()) {
+                    Toast.makeText(this, "ファイルを用意できなかった…", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
+                send.setType("*/*");
+                send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+                send.putExtra(Intent.EXTRA_TEXT, "一晩の睡眠中の音レポートと音声クリップです。レポート(.md)の「AIへのお願い」に沿って分析して、睡眠レポートを作ってください。");
+                ClipData cd = ClipData.newRawUri("files", uris.get(0));
+                for (int i = 1; i < uris.size(); i++) cd.addItem(new ClipData.Item(uris.get(i)));
+                send.setClipData(cd);
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(send, "レポートと音声を渡す先"));
+                Toast.makeText(this, "ダウンロード/" + rel + " にも保存したよ", Toast.LENGTH_SHORT).show();
+            });
+        }).start();
     }
 
     private void shareReport() {
