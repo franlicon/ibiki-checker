@@ -198,6 +198,56 @@ public class Storage {
         }
     }
 
+    /** まとめ音声の区切り: ピッ(0.3秒) + 無音(0.5秒) */
+    public static final float SEP_SEC = 0.8f;
+
+    /** クリップ(WAV)の長さ秒 */
+    public static float wavSec(File f) {
+        return Math.max(0, f.length() - 44) / (SAMPLE_RATE * 2f);
+    }
+
+    /** 複数クリップを区切り音つきで1本のWAVに結合 */
+    public static boolean mergeClips(File dir, List<Event> evs, File out) {
+        try {
+            WavWriter w = new WavWriter(out);
+            int beepN = (int) (SAMPLE_RATE * 0.3f), gapN = (int) (SAMPLE_RATE * 0.5f);
+            short[] sep = new short[beepN + gapN];
+            for (int i = 0; i < beepN; i++) {
+                double env = Math.min(1, Math.min(i, beepN - i) / 400.0); // プチノイズ防止
+                sep[i] = (short) (6000 * env * Math.sin(2 * Math.PI * 1000 * i / SAMPLE_RATE));
+            }
+            byte[] buf = new byte[16384];
+            short[] sb = new short[buf.length / 2];
+            for (Event e : evs) {
+                w.write(sep, 0, sep.length);
+                try (InputStream in = new FileInputStream(new File(dir, e.file))) {
+                    long skip = 44;
+                    while (skip > 0) {
+                        long k = in.skip(skip);
+                        if (k <= 0) break;
+                        skip -= k;
+                    }
+                    int carry = -1, n;
+                    while ((n = in.read(buf)) > 0) {
+                        int cnt = 0, i = 0;
+                        if (carry >= 0) {
+                            sb[cnt++] = (short) ((carry & 0xff) | (buf[0] << 8));
+                            i = 1;
+                            carry = -1;
+                        }
+                        for (; i + 1 < n; i += 2) sb[cnt++] = (short) ((buf[i] & 0xff) | (buf[i + 1] << 8));
+                        if (i < n) carry = buf[i] & 0xff;
+                        w.write(sb, 0, cnt);
+                    }
+                }
+            }
+            w.close();
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     public static Uri exportFile(Context c, String relDir, String name, String mime, File f) {
         try (InputStream in = new FileInputStream(f)) {
             return exportBytes(c, relDir, name, mime, in);

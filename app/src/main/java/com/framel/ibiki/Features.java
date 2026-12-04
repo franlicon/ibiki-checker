@@ -94,6 +94,36 @@ public class Features {
         return Math.round(Math.max(0, Math.min(100, s)));
     }
 
+    /**
+     * 寝言(声)っぽさ 0..100。声はいびきより高め(重心400〜2500Hz)で、
+     * リズムが不規則・細かく区切れるのが特徴（ざっくりヒューリスティック）
+     */
+    public static int talkScore(Storage.Event e) {
+        if (e.score < 0) return -1;
+        float s = 0;
+        float c = e.centroid;
+        if (c >= 400 && c <= 2500) s += 40f * (c < 700 ? clamp((c - 400) / 300f) : c > 1800 ? clamp((2500 - c) / 700f) : 1f);
+        if (e.lowPct >= 15 && e.lowPct <= 70) s += 20f;
+        if (e.bursts >= 3 && (e.meanInt < 1.8f || e.cv > 0.5f)) s += 30f;
+        else if (e.bursts == 2 && e.meanInt < 1.8f) s += 15f;
+        if (e.durSec >= 1.5f) s += 10f;
+        if (e.score >= 60) s -= 25f;
+        return Math.round(Math.max(0, Math.min(100, s)));
+    }
+
+    public static String talkLabel(int t) {
+        if (t >= 60) return "寝言っぽい";
+        if (t >= 40) return "声かも";
+        return "";
+    }
+
+    /** いびき判定と寝言判定をまとめた表示用ラベル */
+    public static String fullLabel(Storage.Event e) {
+        String l = label(e.score);
+        String t = talkLabel(talkScore(e));
+        return t.isEmpty() ? l : l + "／" + t;
+    }
+
     public static String label(int score) {
         if (score < 0) return "未判定";
         if (score >= 60) return "いびきっぽい";

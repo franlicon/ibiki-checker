@@ -24,14 +24,28 @@ public class Report {
         return "clip_" + t + "_s" + Math.max(0, e.score) + ".wav";
     }
 
-    /** いびき候補→大きい音の順で上位 n 件 */
+    /** いびき候補 と 寝言候補 を半々くらいで上位 n 件（足りなければ大きい音で埋める） */
     public static List<Storage.Event> pickTop(List<Storage.Event> events, int n) {
-        List<Storage.Event> s = new ArrayList<>(events);
-        s.sort((a, b) -> {
+        List<Storage.Event> bySnore = new ArrayList<>(events);
+        bySnore.sort((a, b) -> {
             int c = Integer.compare(b.score, a.score);
             return c != 0 ? c : Float.compare(b.peakDb, a.peakDb);
         });
-        List<Storage.Event> out = new ArrayList<>(s.subList(0, Math.min(n, s.size())));
+        List<Storage.Event> byTalk = new ArrayList<>(events);
+        byTalk.sort((a, b) -> {
+            int c = Integer.compare(Features.talkScore(b), Features.talkScore(a));
+            return c != 0 ? c : Float.compare(b.peakDb, a.peakDb);
+        });
+        List<Storage.Event> out = new ArrayList<>();
+        int talkQuota = n / 2;
+        for (Storage.Event e : byTalk) {
+            if (out.size() >= talkQuota || Features.talkScore(e) < 40) break;
+            out.add(e);
+        }
+        for (Storage.Event e : bySnore) {
+            if (out.size() >= n) break;
+            if (!out.contains(e)) out.add(e);
+        }
         out.sort((a, b) -> Integer.compare(a.startSec, b.startSec));
         return out;
     }
@@ -59,7 +73,7 @@ public class Report {
             median = tmp[n / 2] - 100;
         }
 
-        int snore = 0, maybe = 0, other = 0, unknown = 0;
+        int snore = 0, maybe = 0, other = 0, unknown = 0, talk = 0;
         float snoreSec = 0, maybeSec = 0, allSec = 0;
         Storage.Event loudest = null;
         for (Storage.Event e : events) {
@@ -69,6 +83,7 @@ public class Report {
             else if (e.score >= 40) { maybe++; maybeSec += e.durSec; }
             else other++;
             if (loudest == null || e.peakDb > loudest.peakDb) loudest = e;
+            if (Features.talkScore(e) >= 60) talk++;
         }
 
         // いびき期間: いびきっぽい/かも のイベントを、2分以内の間隔ならつなげる
@@ -87,17 +102,32 @@ public class Report {
 
         StringBuilder sb = new StringBuilder();
         sb.append("# 睡眠中の音レポート（いびきチェッカー）\n\n");
+        boolean hasAudio = attached != null && !attached.isEmpty();
         sb.append("## AIへのお願い\n");
-        sb.append("これはスマホを枕元に置いて一晩録った「音の記録」を数値化したデータです。音声そのものは含みません。\n");
-        sb.append("以下を読み取って、本人向けにわかりやすい睡眠レポートを作ってください。\n");
-        sb.append("1. いびきをかいていたか、どのくらいの量・時間帯か\n");
-        sb.append("2. いびき以外の音（寝返り・咳・寝言・環境音など）っぽいものの傾向\n");
-        sb.append("3. いびきが途切れて静かになったあと大きな音で再開する、のようなパターンが目立つか（あくまで参考）\n");
-        sb.append("4. 前の晩のレポートがあれば比較、気づいたこと・次に試すと良さそうなこと\n");
-        if (attached != null && !attached.isEmpty()) {
-            sb.append("5. 添付の音声クリップ(WAV 16kHz モノラル)を聞くか波形・周波数を解析して、それぞれ本当にいびきか判定し、スコアの当たり外れも教えてください\n");
+        sb.append("スマホを枕元に置いて一晩録った「睡眠中の音」の記録です。");
+        sb.append(hasAudio ? "このレポート(数値データ)と、検出した音をつないだ「まとめ音声」(WAV)を渡します。\n"
+                : "音声そのものは含まず、数値データのみです。\n");
+        sb.append("本人向けに、楽しく読めてわかりやすい「睡眠レポート」を作ってください。\n\n");
+        sb.append("### 1. いびき診断\n");
+        sb.append("- いびきをかいていたか、回数・合計時間・多かった時間帯\n");
+        sb.append("- いびきの強さや続き方の傾向（長く続くタイプか、ときどきか）\n");
+        sb.append("- いびきが途切れて10秒以上静かになり、大きな音で再開する、のようなパターンが目立つか（参考として）\n");
+        sb.append("### 2. 寝言診断\n");
+        sb.append("- 寝言（声・つぶやき・笑い声・うめき声など）っぽい音があったか、時刻・長さ・回数\n");
+        if (hasAudio) {
+            sb.append("- 聞き取れる言葉があれば書き起こし（自信がない部分は「(不明瞭)」と書く）。言葉にならなければ声のトーンや雰囲気を説明\n");
         }
-        sb.append("※スコアは簡易判定で誤判定も多いので、各指標を見て判断を補正してください。医療的な診断ではなく参考としてお願いします。\n\n");
+        sb.append("- 寝言っぽい時間帯の傾向（明け方に多い、など）\n");
+        sb.append("### 3. その他の音\n");
+        sb.append("- 寝返り・咳・歯ぎしり・環境音（エアコン、外の音など）っぽいものの傾向\n");
+        if (hasAudio) {
+            sb.append("### 4. 音声の確認\n");
+            sb.append("- まとめ音声は各クリップの前に「ピッ」(1kHz 0.3秒)＋無音0.5秒の区切りがあります。下の「まとめ音声の目次」で何秒目が何時の音か対応できます\n");
+            sb.append("- 音声を聞くか、波形・周波数・リズムを解析して、各クリップが本当は何の音か判定し、アプリの判定(いびき/寝言)の当たり外れを表にしてください\n");
+        }
+        sb.append("### ").append(hasAudio ? 5 : 4).append(". まとめ\n");
+        sb.append("- 一晩の総評をひとことで、気づいたこと、次に試すと良さそうなこと。前の晩のレポートがあれば比較\n\n");
+        sb.append("※アプリのスコアは簡易判定で誤判定も多いので、各指標や音声を見て補正してください。医療的な診断ではなく参考としてお願いします。\n\n");
 
         sb.append("## 概要\n");
         sb.append("- 記録: ").append(dt.format(new Date(start))).append(" 〜 ").append(hm.format(new Date(end)))
@@ -112,9 +142,10 @@ public class Report {
                 snore, dur((int) snoreSec), maybe, dur((int) maybeSec), other));
         if (unknown > 0) sb.append(" ／ 未判定 ").append(unknown).append("回");
         sb.append("\n");
+        sb.append("- 寝言っぽい音（簡易判定）: ").append(talk).append("回\n");
         if (loudest != null) {
             sb.append(String.format(Locale.JAPAN, "- いちばん大きい音: %s（最大 %.0f dBFS、%s）\n",
-                    tm.format(new Date(start + loudest.startSec * 1000L)), loudest.peakDb, Features.label(loudest.score)));
+                    tm.format(new Date(start + loudest.startSec * 1000L)), loudest.peakDb, Features.fullLabel(loudest)));
         }
         sb.append("\n");
 
@@ -172,33 +203,40 @@ public class Report {
             rows.sort((a, b) -> Integer.compare(a.startSec, b.startSec));
             sb.append("（").append(events.size()).append("件中、いびき候補と大きい音を優先して").append(MAX_EVENT_ROWS).append("件）\n");
         }
-        sb.append("| 時刻 | 長さ秒 | 最大dBFS | 低音% | 重心Hz | 一発の数 | 間隔秒 | 間隔ばらつき | スコア | 判定 |\n");
-        sb.append("|---|---|---|---|---|---|---|---|---|---|\n");
+        sb.append("| 時刻 | 長さ秒 | 最大dBFS | 低音% | 重心Hz | 一発の数 | 間隔秒 | 間隔ばらつき | いびき度 | 寝言度 | 判定 |\n");
+        sb.append("|---|---|---|---|---|---|---|---|---|---|---|\n");
         for (Storage.Event e : rows) {
             sb.append("| ").append(tm.format(new Date(start + e.startSec * 1000L)));
             sb.append(String.format(Locale.US, " | %.0f | %.0f | ", e.durSec, e.peakDb));
             if (e.score >= 0) {
-                sb.append(String.format(Locale.US, "%.0f | %.0f | %d | %s | %s | %d | ",
+                sb.append(String.format(Locale.US, "%.0f | %.0f | %d | %s | %s | %d | %d | ",
                         e.lowPct, e.centroid, e.bursts,
                         e.bursts >= 2 ? String.format(Locale.US, "%.1f", e.meanInt) : "-",
                         e.bursts >= 3 ? String.format(Locale.US, "%.2f", e.cv) : "-",
-                        e.score));
+                        e.score, Features.talkScore(e)));
             } else {
-                sb.append("- | - | - | - | - | - | ");
+                sb.append("- | - | - | - | - | - | - | ");
             }
-            sb.append(Features.label(e.score)).append(" |\n");
+            sb.append(Features.fullLabel(e)).append(" |\n");
         }
         sb.append("\n");
 
-        if (attached != null && !attached.isEmpty()) {
-            sb.append("## 添付した音声クリップ\n");
-            sb.append("各クリップは検出の3秒前から始まります。\n");
-            sb.append("| ファイル名 | 時刻 | 長さ秒 | 最大dBFS | スコア | 判定 |\n|---|---|---|---|---|---|\n");
+        if (hasAudio) {
+            sb.append("## まとめ音声の目次\n");
+            sb.append("各クリップは「ピッ＋無音0.5秒」のあとに始まり、検出の約3秒前からの音が入っています。\n");
+            sb.append("| No | まとめ音声内の位置 | 実際の時刻 | 長さ秒 | 最大dBFS | いびき度 | 寝言度 | アプリ判定 |\n|---|---|---|---|---|---|---|---|\n");
+            float pos = 0;
+            int no = 1;
             for (Storage.Event e : attached) {
-                sb.append("| ").append(clipName(start, e)).append(" | ")
-                        .append(tm.format(new Date(start + e.startSec * 1000L)))
-                        .append(String.format(Locale.US, " | %.0f | %.0f | %s | ", e.durSec, e.peakDb, e.score >= 0 ? String.valueOf(e.score) : "-"))
-                        .append(Features.label(e.score)).append(" |\n");
+                pos += Storage.SEP_SEC;
+                float len = Storage.wavSec(new File(dir, e.file));
+                sb.append("| ").append(no++).append(" | ").append(mmss(pos)).append("〜").append(mmss(pos + len))
+                        .append(" | ").append(tm.format(new Date(start + e.startSec * 1000L)))
+                        .append(String.format(Locale.US, " | %.0f | %.0f | %s | %s | ", len, e.peakDb,
+                                e.score >= 0 ? String.valueOf(e.score) : "-",
+                                e.score >= 0 ? String.valueOf(Features.talkScore(e)) : "-"))
+                        .append(Features.fullLabel(e)).append(" |\n");
+                pos += len;
             }
             sb.append("\n");
         }
@@ -208,7 +246,8 @@ public class Report {
         sb.append("- 低音%: 80〜4000Hzのうち80〜500Hzが占めるエネルギー割合。いびきは高くなりやすい\n");
         sb.append("- 重心Hz: 音の高さの目安。いびきは低め（〜500Hz前後）、ガサガサ音や声は高め\n");
         sb.append("- 一発の数/間隔秒/間隔ばらつき: 0.6秒以上の静けさで区切った音のかたまりの数と、その間隔の平均・変動係数。いびきは2〜6秒くらいの一定リズムになりやすい\n");
-        sb.append("- スコア: 低音%・重心・リズムからの簡易いびき度(0〜100)。60以上=いびきっぽい、40〜59=いびきかも\n");
+        sb.append("- いびき度: 低音%・重心・リズムからの簡易判定(0〜100)。60以上=いびきっぽい、40〜59=いびきかも\n");
+        sb.append("- 寝言度: 重心が声の高さ(400〜2500Hz)か、リズムが不規則かからの簡易判定(0〜100)。60以上=寝言っぽい、40〜59=声かも\n");
         sb.append("- 1クリップは最大60秒。5秒静かになると区切る。長いいびきは連続した複数クリップになる\n");
         return sb.toString();
     }
@@ -226,6 +265,11 @@ public class Report {
             }
         }
         return cnt;
+    }
+
+    private static String mmss(float sec) {
+        int s = Math.round(sec);
+        return String.format(Locale.US, "%d:%02d", s / 60, s % 60);
     }
 
     private static String dur(int sec) {

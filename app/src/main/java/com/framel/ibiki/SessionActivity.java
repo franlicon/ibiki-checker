@@ -209,7 +209,7 @@ public class SessionActivity extends Activity {
             TextView t1 = text(f.format(new Date(meta.start + e.startSec * 1000L)), 16, MainActivity.TEXT);
             t1.setTypeface(Typeface.DEFAULT_BOLD);
             col.addView(t1);
-            String judge = e.score >= 0 ? " ・ " + Features.label(e.score) + "(" + e.score + ")" : "";
+            String judge = e.score >= 0 ? " ・ " + Features.fullLabel(e) : "";
             col.addView(text(String.format(Locale.JAPAN, "%.0f秒 ・ 最大 %.0f dB", e.durSec, e.peakDb) + judge, 12,
                     e.score >= 60 ? 0xFFFF8A8A : MainActivity.SUB));
             r.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
@@ -259,10 +259,10 @@ public class SessionActivity extends Activity {
     private void askShare() {
         String[] items = new String[CLIP_COUNTS.length];
         for (int i = 0; i < items.length; i++) {
-            items[i] = CLIP_COUNTS[i] == 0 ? "レポートだけ（テキスト）" : "レポート＋音声 上位" + CLIP_COUNTS[i] + "本";
+            items[i] = CLIP_COUNTS[i] == 0 ? "レポートだけ（テキスト）" : "レポート＋まとめ音声（" + CLIP_COUNTS[i] + "本を結合）";
         }
         new AlertDialog.Builder(this)
-                .setTitle("AIに渡す内容（音声はいびき候補→大きい音の順）")
+                .setTitle("AIに渡す内容（音声はいびき候補・寝言候補を優先）")
                 .setItems(items, (d, which) -> {
                     if (CLIP_COUNTS[which] == 0) shareReport();
                     else shareWithClips(CLIP_COUNTS[which]);
@@ -279,9 +279,11 @@ public class SessionActivity extends Activity {
             ArrayList<Uri> uris = new ArrayList<>();
             Uri md = Storage.exportString(this, rel, "睡眠レポート_" + dir.getName() + ".md", Report.build(dir, picked));
             if (md != null) uris.add(md);
-            for (Storage.Event e : picked) {
-                Uri u = Storage.exportFile(this, rel, Report.clipName(meta.start, e), "audio/wav", new File(dir, e.file));
+            File merged = new File(getCacheDir(), "merged.wav");
+            if (!picked.isEmpty() && Storage.mergeClips(dir, picked, merged)) {
+                Uri u = Storage.exportFile(this, rel, "まとめ音声_" + dir.getName() + ".wav", "audio/wav", merged);
                 if (u != null) uris.add(u);
+                merged.delete();
             }
             runOnUiThread(() -> {
                 pd.dismiss();
@@ -292,7 +294,7 @@ public class SessionActivity extends Activity {
                 Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
                 send.setType("*/*");
                 send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
-                send.putExtra(Intent.EXTRA_TEXT, "一晩の睡眠中の音レポートと音声クリップです。レポート(.md)の「AIへのお願い」に沿って分析して、睡眠レポートを作ってください。");
+                send.putExtra(Intent.EXTRA_TEXT, "一晩の睡眠中の音レポートと、検出した音をつないだまとめ音声です。レポート(.md)の「AIへのお願い」に沿って、いびき診断と寝言診断の睡眠レポートを作ってください。");
                 ClipData cd = ClipData.newRawUri("files", uris.get(0));
                 for (int i = 1; i < uris.size(); i++) cd.addItem(new ClipData.Item(uris.get(i)));
                 send.setClipData(cd);
