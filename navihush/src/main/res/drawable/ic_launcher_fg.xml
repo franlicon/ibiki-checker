@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 地図ピン＋小さくなる音の波 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FF5BE3B0"
+        android:pathData="M44,30 C33,30 26,38 26,47 C26,60 44,78 44,78 C44,78 62,60 62,47 C62,38 55,30 44,30 Z" />
+    <path android:fillColor="#FF17222F"
+        android:pathData="M44,40 A7,7 0 1,1 43.99,40 Z" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="4" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M68,42 Q73,48 68,54" />
+    <path android:strokeColor="#88FFFFFF" android:strokeWidth="4" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M75,36 Q84,48 75,60" />
+    <path android:strokeColor="#44FFFFFF" android:strokeWidth="4" android:strokeLineCap="round"
+        android:fillColor="#00000000" android:pathData="M82,30 Q95,48 82,66" />
+</vector>
